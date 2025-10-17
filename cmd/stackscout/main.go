@@ -7,17 +7,16 @@ import (
 	"time"
 
 	"stackscout/internal/config"
-	"stackscout/internal/report"
 	"stackscout/internal/registry"
+	"stackscout/internal/report"
 	"stackscout/internal/swarm"
 	"stackscout/internal/version"
 )
 
 func main() {
-	cfg, err := config.Load("config.yaml")
+	cfg, err := config.Load()
 	if err != nil {
-		log.Printf("config load warning: %v (using defaults)", err)
-		cfg = config.Default()
+		log.Fatalf("failed to load config: %v", err)
 	}
 
 	// Placeholder swarm service list

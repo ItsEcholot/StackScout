@@ -6,26 +6,37 @@ import (
 	"time"
 )
 
+const (
+	EnvPollInterval    = "STACKSCOUT_POLL_INTERVAL"
+	EnvDockerHost      = "STACKSCOUT_DOCKER_HOST"
+	EnvExcludeServices = "STACKSCOUT_EXCLUDE_SERVICES"
+	DefaultDockerHost  = "unix:///var/run/docker.sock"
+)
+
 type Config struct {
-	PollInterval       time.Duration
-	DockerHost         string
-	IncludeServices    string
-	ExcludeServices    string
+	PollInterval    time.Duration
+	DockerHost      string
+	ExcludeServices string
 }
 
-func Default() Config {
+func Load() (Config, error) {
+	pollInterval := 6 * time.Hour
+	if envInterval := os.Getenv(EnvPollInterval); envInterval != "" {
+		if parsed, err := time.ParseDuration(envInterval); err == nil {
+			pollInterval = parsed
+		} else {
+			return Config{}, errors.New("invalid " + EnvPollInterval + " value")
+		}
+	}
+
+	dockerHost := DefaultDockerHost
+	if envHost := os.Getenv(EnvDockerHost); envHost != "" {
+		dockerHost = DefaultDockerHost
+	}
+
 	return Config{
-		PollInterval:    300 * time.Second,
-		DockerHost:      os.Getenv("DOCKER_HOST"),
-		IncludeServices: "",
-		ExcludeServices: "",
-	}
-}
-
-func Load(path string) (Config, error) {
-	// Placeholder: in future parse YAML
-	if _, err := os.Stat(path); err != nil {
-		return Default(), errors.New("config file not found")
-	}
-	return Default(), nil
+		PollInterval:    pollInterval,
+		DockerHost:      dockerHost,
+		ExcludeServices: os.Getenv(EnvExcludeServices),
+	}, nil
 }
