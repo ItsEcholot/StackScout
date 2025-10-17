@@ -1,0 +1,19 @@
+{
+  "name": "StackScout Dev",
+  "dockerFile": "Dockerfile",
+  "runArgs": ["-v", "/var/run/docker.sock:/var/run/docker.sock"],
+  "remoteUser": "vscode",
+  "features": {},
+  "postCreateCommand": "go mod download && go build ./...",
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "go.toolsManagement.autoUpdate": true,
+        "go.useLanguageServer": true
+      },
+      "extensions": [
+        "golang.Go"
+      ]
+    }
+  }
+}

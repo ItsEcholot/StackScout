@@ -1,0 +1,14 @@
+# Go
+bin/
+*.exe
+*.test
+*.out
+
+# IDE
+.vscode/
+
+# Devcontainer
+.devcontainer/.
+
+# Config
+config.yaml

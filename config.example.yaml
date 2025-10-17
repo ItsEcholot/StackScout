@@ -1,0 +1,11 @@
+# StackScout configuration example
+# pollIntervalSeconds: how frequently to scan Docker Swarm services
+pollIntervalSeconds: 300
+# dockerHost: override DOCKER_HOST if needed (e.g. unix:///var/run/docker.sock)
+dockerHost: ""
+# includeServicesRegex: only services matching regex included (empty = all)
+includeServicesRegex: ""
+# excludeServicesRegex: services matching regex excluded
+excludeServicesRegex: ""
+# registryAuth: map of registry host -> {username, password or token}
+registryAuth: {}
