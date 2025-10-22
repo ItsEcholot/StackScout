@@ -11,8 +11,8 @@ type Service struct {
 // ListServices currently returns stub data. TODO: implement Docker Swarm API interaction.
 func ListServices(cfg config.Config) ([]Service, error) {
 	services := []Service{
-		{Name: "web", Image: "library/nginx", Tag: "1.25.1"},
-		{Name: "api", Image: "library/redis", Tag: "7.2.1"},
+		{Name: "metric_victoriametric", Image: "victoriametrics/victoria-logs", Tag: "v1.35.0-scratch"},
+		{Name: "metric_telegraf", Image: "telegraf", Tag: "1.36-alpine"},
 	}
 	return services, nil
 }
