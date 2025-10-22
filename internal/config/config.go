@@ -29,9 +29,10 @@ func Load() (Config, error) {
 		}
 	}
 
+	// Resolve docker host: allow override via env; fallback to local socket
 	dockerHost := DefaultDockerHost
 	if envHost := os.Getenv(EnvDockerHost); envHost != "" {
-		dockerHost = DefaultDockerHost
+		dockerHost = envHost
 	}
 
 	return Config{

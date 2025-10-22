@@ -7,9 +7,9 @@ import (
 	"time"
 
 	"stackscout/internal/config"
+	"stackscout/internal/docker"
 	"stackscout/internal/registry"
 	"stackscout/internal/report"
-	"stackscout/internal/swarm"
 	"stackscout/internal/version"
 )
 
@@ -19,23 +19,23 @@ func main() {
 		log.Fatalf("failed to load config: %v", err)
 	}
 
-	services, err := swarm.ListServices(cfg)
+	workloads, err := docker.ListWorkloads(cfg)
 	if err != nil {
-		log.Fatalf("unable to list services: %v", err)
+		log.Fatalf("unable to list workloads: %v", err)
 	}
 
 	client := registry.NewDockerHubClient(registry.DockerHubOptions{})
 
 	var entries []report.Entry
-	for _, s := range services {
-		image := s.Image
-		currentTag := s.Tag
+	for _, w := range workloads {
+		image := w.Image
+		currentTag := w.Tag
 		latestTags, err := client.GetNewTags(image, currentTag)
 		if err != nil {
 			log.Printf("registry lookup failed for %s: %v", image, err)
 			continue
 		}
-		fmt.Printf("Service: %s, Image: %s, Current Tag: %s, Latest Tags: %v\n", s.Name, image, currentTag, latestTags)
+		fmt.Printf("Workload (%s): %s, Image: %s, Current Tag: %s, Latest Tags: %v\n", w.Kind, w.Name, image, currentTag, latestTags)
 
 		matchingTags := version.GetMatchingTags(currentTag, latestTags)
 
@@ -43,7 +43,7 @@ func main() {
 
 		// updateAvailable := version.IsUpdateAvailable(currentTag, latest)
 		// entries = append(entries, report.Entry{
-		// 	Service:         s.Name,
+		// 	Service:         w.Name,
 		// 	Image:           image,
 		// 	CurrentTag:      currentTag,
 		// 	LatestTag:       latest,

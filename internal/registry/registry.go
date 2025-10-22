@@ -89,6 +89,9 @@ func (c *DockerHubClient) GetNewTags(image, currentTag string) ([]string, error)
 		if resp.Body == nil {
 			return nil, fmt.Errorf("empty body from Docker Hub")
 		}
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, nil
+		}
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("unexpected status %d from Docker Hub", resp.StatusCode)
 		}

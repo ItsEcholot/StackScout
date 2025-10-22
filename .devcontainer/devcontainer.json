@@ -1,19 +1,17 @@
 {
   "name": "StackScout Dev",
-  "dockerFile": "Dockerfile",
+  "image": "mcr.microsoft.com/devcontainers/go:2.0.3-bookworm",
+  // "remoteUser": "root",
+  "overrideCommand": true,
   "runArgs": ["-v", "/var/run/docker.sock:/var/run/docker.sock"],
-  "remoteUser": "vscode",
-  "features": {},
   "postCreateCommand": "go mod download && go build ./...",
   "customizations": {
     "vscode": {
       "settings": {
-        "go.toolsManagement.autoUpdate": true,
-        "go.useLanguageServer": true
+        "go.useLanguageServer": true,
+        "go.toolsManagement.autoUpdate": true
       },
-      "extensions": [
-        "golang.Go"
-      ]
+      "extensions": ["golang.Go"]
     }
   }
 }

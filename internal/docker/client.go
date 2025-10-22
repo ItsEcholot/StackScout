@@ -1,0 +1,132 @@
+package docker
+
+import (
+	"context"
+	"strings"
+
+	"stackscout/internal/config"
+
+	"github.com/distribution/reference"
+	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/container"
+	dockerswarm "github.com/docker/docker/api/types/swarm"
+	"github.com/docker/docker/client"
+)
+
+// Workload represents either a Swarm service or a standalone container.
+// If Kind == "service" then ID is the service ID, Name is the service name, Image/Tag from its task template.
+// If Kind == "container" then ID is the container ID, Name is the container name (without leading '/').
+// Exclusion list applies to Name for both kinds.
+// Tag may be empty.
+// TODO: Might extend with Labels later.
+// NOTE: Keep fields exported for reporting.
+type Workload struct {
+	Kind  string // service | container
+	ID    string
+	Name  string
+	Image string
+	Tag   string
+}
+
+// ListWorkloads connects to Docker and returns either swarm services (if node is part of a swarm)
+// or running containers otherwise. It respects cfg.ExcludeServices as a comma separated list
+// of names to skip (works for both services and containers).
+func ListWorkloads(cfg config.Config) ([]Workload, error) {
+	cli, err := client.NewClientWithOpts(client.WithHost(cfg.DockerHost), client.WithAPIVersionNegotiation())
+	if err != nil {
+		return nil, err
+	}
+	defer cli.Close()
+
+	ctx := context.Background()
+
+	// Detect swarm by attempting to fetch swarm info via Info() which returns Swarm struct.
+	info, err := cli.Info(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	isSwarm := info.Swarm.NodeID != "" && info.Swarm.LocalNodeState == "active"
+
+	exclude := parseExclude(cfg.ExcludeServices)
+
+	if isSwarm {
+		services, err := cli.ServiceList(ctx, types.ServiceListOptions{})
+		if err != nil {
+			return nil, err
+		}
+		return convertServices(services, exclude), nil
+	}
+
+	containers, err := cli.ContainerList(ctx, container.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return convertContainers(containers, exclude), nil
+}
+
+func parseExclude(raw string) map[string]struct{} {
+	m := map[string]struct{}{}
+	if raw == "" {
+		return m
+	}
+	for _, name := range strings.Split(raw, ",") {
+		trimmed := strings.TrimSpace(name)
+		if trimmed != "" {
+			m[trimmed] = struct{}{}
+		}
+	}
+	return m
+}
+
+func convertServices(src []dockerswarm.Service, exclude map[string]struct{}) []Workload {
+	out := make([]Workload, 0, len(src))
+	for _, s := range src {
+		if _, skip := exclude[s.Spec.Name]; skip {
+			continue
+		}
+		refStr := s.Spec.TaskTemplate.ContainerSpec.Image
+		imgName, tag := splitImage(refStr)
+		out = append(out, Workload{Kind: "service", ID: s.ID, Name: s.Spec.Name, Image: imgName, Tag: tag})
+	}
+	return out
+}
+
+func convertContainers(src []types.Container, exclude map[string]struct{}) []Workload {
+	out := make([]Workload, 0, len(src))
+	for _, c := range src {
+		// Container names can have leading '/'; typically first name is canonical.
+		name := ""
+		if len(c.Names) > 0 {
+			name = strings.TrimPrefix(c.Names[0], "/")
+		}
+		if _, skip := exclude[name]; skip {
+			continue
+		}
+		imgName, tag := splitImage(c.Image)
+		out = append(out, Workload{Kind: "container", ID: c.ID, Name: name, Image: imgName, Tag: tag})
+	}
+	return out
+}
+
+// splitImage extracts image name and tag similar to previous implementation.
+func splitImage(refStr string) (string, string) {
+	imgName := refStr
+	tag := ""
+	if named, err := reference.ParseNormalizedNamed(refStr); err == nil {
+		if tagged, ok := named.(reference.Tagged); ok {
+			tag = tagged.Tag()
+			imgName = reference.FamiliarName(reference.TrimNamed(named))
+		} else {
+			imgName = reference.FamiliarName(reference.TrimNamed(named))
+		}
+	} else {
+		lastSlash := strings.LastIndex(refStr, "/")
+		lastColon := strings.LastIndex(refStr, ":")
+		if lastColon > lastSlash {
+			imgName = refStr[:lastColon]
+			tag = refStr[lastColon+1:]
+		}
+	}
+	return imgName, tag
+}
