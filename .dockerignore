@@ -1,0 +1,26 @@
+# Build artifacts
+bin/
+out/
+dist/
+*.exe
+*.test
+*.out
+
+# VCS
+.git
+.gitignore
+
+# Editor / OS files
+.DS_Store
+*.swp
+*.idea/
+.vscode/
+
+# Cache & deps
+**/node_modules
+
+# Tests & CI artifacts
+coverage*
+
+# Local config
+config.yaml

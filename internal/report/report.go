@@ -3,11 +3,11 @@ package report
 import "time"
 
 type Entry struct {
-	Service         string `json:"service"`
-	Image           string `json:"image"`
-	CurrentTag      string `json:"currentTag"`
-	LatestTag       string `json:"latestTag"`
-	UpdateAvailable bool   `json:"updateAvailable"`
+	Service         string   `json:"service"`
+	Image           string   `json:"image"`
+	CurrentTag      string   `json:"currentTag"`
+	LatestTags      []string `json:"latestTags"`
+	UpdateAvailable bool     `json:"updateAvailable"`
 }
 
 type Report struct {
