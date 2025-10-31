@@ -31,7 +31,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 ############################
 # Runtime Stage
 ############################
-FROM gcr.io/distroless/static:nonroot AS runtime
+FROM gcr.io/distroless/static AS runtime
 LABEL org.opencontainers.image.source="https://github.com/ItsEcholot/StackScout" \
       org.opencontainers.image.title="StackScout" \
       org.opencontainers.image.description="StackScout monitors your containerized services for available image updates and reports metrics to InfluxDB." \
@@ -39,7 +39,6 @@ LABEL org.opencontainers.image.source="https://github.com/ItsEcholot/StackScout"
 
 WORKDIR /app
 COPY --from=builder /out/stackscout /app/stackscout
-USER nonroot:nonroot
 
 # Expose no ports (service pushes metrics externally)
 ENTRYPOINT ["/app/stackscout"]
