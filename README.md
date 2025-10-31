@@ -2,6 +2,8 @@
 
 StackScout periodically inspects Docker workloads and reports if container images have newer versions available in their source registries (initial focus: Docker Hub). If the connected Docker host is part of an active Swarm, StackScout lists Swarm services; otherwise it lists running standalone containers.
 
+The process runs continuously: it performs an immediate scan on startup and then repeats every `STACKSCOUT_POLL_INTERVAL` until it receives a SIGINT/SIGTERM (e.g. container stop). This makes it suitable for running as a long‑lived service/sidecar.
+
 ## Docker Image
 An official container image is published to GitHub Container Registry (GHCR) on every push to the `main` branch.
 

@@ -14,15 +14,12 @@ ARG ALPINE_VERSION=3.22
 FROM golang:${GO_VERSION}-alpine${ALPINE_VERSION} AS builder
 WORKDIR /src
 
-# Install build tools (git for module fetching if private, ca-certificates for https)
 RUN apk add --no-cache git ca-certificates build-base
 
-# Leverage go modules caching (need both go.mod and go.sum for deterministic deps)
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download
 
-# Copy source
 COPY . .
 
 # Set environment for static build (CGO disabled)

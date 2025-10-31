@@ -15,6 +15,7 @@ const (
 	EnvInfluxOrg             = "STACKSCOUT_INFLUX_ORG"
 	EnvInfluxBucket          = "STACKSCOUT_INFLUX_BUCKET"
 	EnvInfluxMeasurement     = "STACKSCOUT_INFLUX_MEASUREMENT"
+	DefaultPollInterval      = 6 * time.Hour
 	DefaultDockerHost        = "unix:///var/run/docker.sock"
 	DefaultInfluxURL         = "http://localhost:8086"
 	DefaultInfluxOrg         = "default"
@@ -34,7 +35,7 @@ type Config struct {
 }
 
 func Load() (Config, error) {
-	pollInterval := 6 * time.Hour
+	pollInterval := DefaultPollInterval
 	if envInterval := os.Getenv(EnvPollInterval); envInterval != "" {
 		if parsed, err := time.ParseDuration(envInterval); err == nil {
 			pollInterval = parsed
@@ -43,7 +44,6 @@ func Load() (Config, error) {
 		}
 	}
 
-	// Resolve docker host: allow override via env; fallback to local socket
 	dockerHost := DefaultDockerHost
 	if envHost := os.Getenv(EnvDockerHost); envHost != "" {
 		dockerHost = envHost
