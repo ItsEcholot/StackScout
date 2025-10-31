@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"log"
 	"time"
@@ -58,10 +57,5 @@ func main() {
 	defer infClient.Close()
 	if err := infClient.WriteReport(out); err != nil {
 		log.Fatalf("failed writing report to influx: %v", err)
-	}
-	enc := json.NewEncoder(log.Writer())
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(out); err != nil {
-		fmt.Println("failed to encode report:", err)
 	}
 }

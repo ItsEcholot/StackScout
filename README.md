@@ -48,7 +48,6 @@ make build
 make run
 make test
 ```
-The current run prints a JSON report with stub data.
 
 ### Docker Image
 An official container image is published to GitHub Container Registry (GHCR) on every push to the `main` branch.
