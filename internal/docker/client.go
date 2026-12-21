@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"strings"
+	"time"
 
 	"stackscout/internal/config"
 
@@ -28,6 +29,13 @@ type Workload struct {
 	Name  string
 	Image string
 	Tag   string
+	// Digest is the manifest (list) digest of the deployed image; empty if unknown.
+	Digest string
+	// Created is when the deployed image was built, if it is available locally.
+	Created time.Time
+
+	// localRef identifies the deployed image in the local daemon.
+	localRef string
 }
 
 // ListWorkloads connects to Docker and returns either swarm services (if node is part of a swarm)
@@ -55,7 +63,9 @@ func ListWorkloads(ctx context.Context, cfg config.Config) ([]Workload, error) {
 		if err != nil {
 			return nil, err
 		}
-		return convertServices(services, exclude), nil
+		workloads := convertServices(services, exclude)
+		describeImages(workloads, inspectImage(ctx, cli))
+		return workloads, nil
 	}
 
 	containers, err := cli.ContainerList(ctx, container.ListOptions{})
@@ -72,7 +82,76 @@ func ListWorkloads(ctx context.Context, cfg config.Config) ([]Workload, error) {
 		}
 		return inspected.Config.Image, nil
 	})
-	return convertContainers(containers, exclude), nil
+	workloads := convertContainers(containers, exclude)
+	describeImages(workloads, inspectImage(ctx, cli))
+	return workloads, nil
+}
+
+func inspectImage(ctx context.Context, cli *client.Client) func(ref string) (types.ImageInspect, error) {
+	return func(ref string) (types.ImageInspect, error) {
+		inspected, _, err := cli.ImageInspectWithRaw(ctx, ref)
+		return inspected, err
+	}
+}
+
+// describeImages fills in the build date of each workload's image from the local
+// daemon, and the digest where the image reference does not carry one. Images that
+// are not available locally, e.g. those of services running on other Swarm nodes,
+// keep a zero date.
+func describeImages(workloads []Workload, inspect func(ref string) (types.ImageInspect, error)) {
+	type result struct {
+		image types.ImageInspect
+		err   error
+	}
+	seen := map[string]result{}
+	for i := range workloads {
+		w := &workloads[i]
+		if w.localRef == "" {
+			continue
+		}
+		res, ok := seen[w.localRef]
+		if !ok {
+			res.image, res.err = inspect(w.localRef)
+			seen[w.localRef] = res
+		}
+		if res.err != nil {
+			continue
+		}
+		if created, err := time.Parse(time.RFC3339Nano, res.image.Created); err == nil {
+			w.Created = created
+		}
+		if w.Digest == "" {
+			w.Digest = repoDigest(res.image.RepoDigests, w.Image)
+		}
+	}
+}
+
+// repoDigest returns the digest under which the image was pulled from image's
+// repository, given RepoDigests such as "nginx@sha256:...".
+func repoDigest(repoDigests []string, image string) string {
+	for _, rd := range repoDigests {
+		named, err := reference.ParseNormalizedNamed(rd)
+		if err != nil {
+			continue
+		}
+		digested, ok := named.(reference.Digested)
+		if ok && reference.FamiliarName(reference.TrimNamed(named)) == image {
+			return digested.Digest().String()
+		}
+	}
+	return ""
+}
+
+// imageDigest returns the digest an image reference is pinned to, if any.
+func imageDigest(refStr string) string {
+	named, err := reference.ParseNormalizedNamed(refStr)
+	if err != nil {
+		return ""
+	}
+	if digested, ok := named.(reference.Digested); ok {
+		return digested.Digest().String()
+	}
+	return ""
 }
 
 // restoreImageRefs replaces bare image IDs with the reference the container was
@@ -122,7 +201,10 @@ func convertServices(src []dockerswarm.Service, exclude map[string]struct{}) []W
 		}
 		refStr := s.Spec.TaskTemplate.ContainerSpec.Image
 		imgName, tag := splitImage(refStr)
-		out = append(out, Workload{Kind: "service", ID: s.ID, Name: s.Spec.Name, Image: imgName, Tag: tag})
+		out = append(out, Workload{
+			Kind: "service", ID: s.ID, Name: s.Spec.Name, Image: imgName, Tag: tag,
+			Digest: imageDigest(refStr), localRef: refStr,
+		})
 	}
 	return out
 }
@@ -139,7 +221,9 @@ func convertContainers(src []types.Container, exclude map[string]struct{}) []Wor
 			continue
 		}
 		imgName, tag := splitImage(c.Image)
-		out = append(out, Workload{Kind: "container", ID: c.ID, Name: name, Image: imgName, Tag: tag})
+		out = append(out, Workload{
+			Kind: "container", ID: c.ID, Name: name, Image: imgName, Tag: tag, localRef: c.ImageID,
+		})
 	}
 	return out
 }

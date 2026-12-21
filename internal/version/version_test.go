@@ -133,6 +133,24 @@ func TestGetMatchingTags(t *testing.T) {
 			want:      []string{"12.4.0-100"},
 		},
 		{
+			name:      "abandoned date based tags do not outrank versions",
+			current:   "v1.0.7",
+			available: []string{"v2026.9.24", "v2026.9.7", "v1.0.8", "v1.0.8-desktop"},
+			want:      []string{"v1.0.8"},
+		},
+		{
+			name:      "date tags are no upgrade for a single segment version",
+			current:   "3",
+			available: []string{"20261128", "3", "4"},
+			want:      []string{"4"},
+		},
+		{
+			name:      "date based versions compare among themselves",
+			current:   "v2026.9.7",
+			available: []string{"v2026.9.24", "v1.0.8"},
+			want:      []string{"v2026.9.24"},
+		},
+		{
 			name:      "build number tags are not compared to plain tags",
 			current:   "1.2.3",
 			available: []string{"1.2.4-55"},
@@ -187,5 +205,54 @@ func TestParseTag(t *testing.T) {
 				t.Errorf("parseTag(%q) = %+v, want %+v", tc.in, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestSelectUpgradesAccept(t *testing.T) {
+	available := []string{"v1.0.8", "v1.2.0", "v1.1.0", "v1.2", "v1.1", "v1.0.9", "v1.3.0", "v1.4.0"}
+	cases := []struct {
+		name     string
+		rejected []string
+		want     []string
+		asked    []string
+	}{
+		{name: "best accepted", want: []string{"v1.4.0"}, asked: []string{"v1.4.0"}},
+		{
+			name:     "falls back to next highest version with its short tags",
+			rejected: []string{"v1.4.0", "v1.3.0"},
+			want:     []string{"v1.2", "v1.2.0"},
+			asked:    []string{"v1.4.0", "v1.3.0", "v1.2.0"},
+		},
+		{
+			name:     "gives up after maxRejected",
+			rejected: []string{"v1.4.0", "v1.3.0", "v1.2.0"},
+			want:     nil,
+			asked:    []string{"v1.4.0", "v1.3.0", "v1.2.0"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked []string
+			got := SelectUpgrades("v1.0.8", available, func(tag string) bool {
+				asked = append(asked, tag)
+				return !slices.Contains(tc.rejected, tag)
+			})
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("SelectUpgrades = %v, want %v", got, tc.want)
+			}
+			if !slices.Equal(asked, tc.asked) {
+				t.Errorf("asked about %v, want %v", asked, tc.asked)
+			}
+		})
+	}
+}
+
+func TestSelectUpgradesDoesNotAskWithoutCandidates(t *testing.T) {
+	got := SelectUpgrades("v1.0.8", []string{"v1.0.7", "latest"}, func(tag string) bool {
+		t.Errorf("asked about %q although there is no upgrade", tag)
+		return true
+	})
+	if got != nil {
+		t.Errorf("SelectUpgrades = %v, want nil", got)
 	}
 }

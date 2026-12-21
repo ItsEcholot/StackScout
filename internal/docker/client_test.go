@@ -3,6 +3,7 @@ package docker
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/docker/docker/api/types"
 	dockerswarm "github.com/docker/docker/api/types/swarm"
@@ -68,7 +69,7 @@ func TestConvertServices(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("got %d workloads, want 1: %v", len(got), got)
 	}
-	want := Workload{Kind: "service", ID: "id-svc-a", Name: "svc-a", Image: "nginx", Tag: "1.27.0"}
+	want := Workload{Kind: "service", ID: "id-svc-a", Name: "svc-a", Image: "nginx", Tag: "1.27.0", localRef: "nginx:1.27.0"}
 	if got[0] != want {
 		t.Errorf("got %+v, want %+v", got[0], want)
 	}
@@ -76,7 +77,7 @@ func TestConvertServices(t *testing.T) {
 
 func TestConvertContainers(t *testing.T) {
 	src := []types.Container{
-		{ID: "c1", Names: []string{"/app", "/app-alias"}, Image: "itsecholot/stackscout:1.2.3"},
+		{ID: "c1", Names: []string{"/app", "/app-alias"}, Image: "itsecholot/stackscout:1.2.3", ImageID: "sha256:aaa"},
 		{ID: "c2", Names: []string{"/helper"}, Image: "redis:7"},
 		{ID: "c3", Image: "nginx:alpine"}, // container without a name
 	}
@@ -84,7 +85,7 @@ func TestConvertContainers(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("got %d workloads, want 2: %v", len(got), got)
 	}
-	want := Workload{Kind: "container", ID: "c1", Name: "app", Image: "itsecholot/stackscout", Tag: "1.2.3"}
+	want := Workload{Kind: "container", ID: "c1", Name: "app", Image: "itsecholot/stackscout", Tag: "1.2.3", localRef: "sha256:aaa"}
 	if got[0] != want {
 		t.Errorf("got %+v, want %+v", got[0], want)
 	}
@@ -113,6 +114,58 @@ func TestRestoreImageRefs(t *testing.T) {
 		if got := containers[i].Image; got != want {
 			t.Errorf("container %s image = %q, want %q", containers[i].ID, got, want)
 		}
+	}
+}
+
+func TestConvertServicesKeepsPinnedDigest(t *testing.T) {
+	const digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	got := convertServices([]dockerswarm.Service{newService("svc", "nginx:1.27.0@"+digest)}, nil)
+	if len(got) != 1 || got[0].Digest != digest {
+		t.Errorf("convertServices = %+v, want digest %s", got, digest)
+	}
+}
+
+func TestDescribeImages(t *testing.T) {
+	const (
+		pinned = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+		pulled = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+		other  = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+	)
+	workloads := []Workload{
+		{Name: "a", Image: "nginx", localRef: "sha256:img"},
+		{Name: "b", Image: "nginx", localRef: "sha256:img"}, // same image: inspected once
+		{Name: "svc", Image: "redis", Digest: pinned, localRef: "redis:7@" + pinned},
+		{Name: "remote", Image: "traefik", localRef: "traefik:v3"},
+	}
+	inspected := map[string]int{}
+	describeImages(workloads, func(ref string) (types.ImageInspect, error) {
+		inspected[ref]++
+		switch ref {
+		case "sha256:img":
+			return types.ImageInspect{
+				Created:     "2026-12-20T06:44:41.99Z",
+				RepoDigests: []string{"ghcr.io/x/nginx@" + other, "nginx@" + pulled},
+			}, nil
+		case "redis:7@" + pinned:
+			return types.ImageInspect{Created: "2026-01-02T00:00:00Z", RepoDigests: []string{"redis@" + other}}, nil
+		}
+		return types.ImageInspect{}, errors.New("no such image")
+	})
+
+	if inspected["sha256:img"] != 1 {
+		t.Errorf("inspected shared image %d times, want 1", inspected["sha256:img"])
+	}
+	wantCreated := time.Date(2026, 12, 20, 6, 44, 41, 990000000, time.UTC)
+	for _, w := range workloads[:2] {
+		if w.Digest != pulled || !w.Created.Equal(wantCreated) {
+			t.Errorf("%s: digest %q created %v; want %q, %v", w.Name, w.Digest, w.Created, pulled, wantCreated)
+		}
+	}
+	if w := workloads[2]; w.Digest != pinned || w.Created.IsZero() {
+		t.Errorf("svc: digest %q created %v; want pinned digest kept and a date", w.Digest, w.Created)
+	}
+	if w := workloads[3]; w.Digest != "" || !w.Created.IsZero() {
+		t.Errorf("remote: got digest %q created %v, want neither", w.Digest, w.Created)
 	}
 }
 

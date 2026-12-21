@@ -24,13 +24,27 @@ type parsedTag struct {
 	suffix string
 }
 
-// GetMatchingTags returns the best upgrade candidate per version segment count (fewest
-// segments first) among the available tags sharing currentTag's naming scheme.
-//
-// Tags with fewer segments than currentTag are only returned if they are a truncation
-// of the best candidate with the same segment count: "1.31" is accepted alongside
-// "1.31.11", while an unrelated build number or date such as "20230811" is not.
+// maxRejected is how many candidates SelectUpgrades offers to accept before giving up,
+// which bounds the lookups an accept function makes for one workload.
+const maxRejected = 3
+
+// GetMatchingTags is SelectUpgrades without an accept function.
 func GetMatchingTags(currentTag string, available []string) []string {
+	return SelectUpgrades(currentTag, available, nil)
+}
+
+// SelectUpgrades returns the best upgrade candidates for currentTag among the available
+// tags sharing its naming scheme: tags with fewer version segments first, ending with
+// the best candidate with as many segments as currentTag.
+//
+// Tags with fewer segments are only returned if they are a truncation of that best
+// candidate: "1.31" is accepted alongside "1.31.11", while an unrelated build number or
+// date such as "20230811" is not.
+//
+// If accept is not nil, it is asked about full length candidates from the highest
+// version down, and the first one it accepts becomes the best candidate. After
+// maxRejected rejections there is assumed to be no upgrade.
+func SelectUpgrades(currentTag string, available []string, accept func(tag string) bool) []string {
 	cur, ok := parseTag(currentTag)
 	if !ok {
 		return nil
@@ -39,16 +53,36 @@ func GetMatchingTags(currentTag string, available []string) []string {
 		name string
 		parsedTag
 	}
-	var upgrades []candidate
-	var best candidate // highest upgrade with as many segments as cur
+	var upgrades, full []candidate
 	for _, name := range available {
 		cand, ok := parseTag(name)
 		if !ok || !sameShape(cand, cur) || len(cand.nums) > len(cur.nums) || !isUpgrade(cand, cur) {
 			continue
 		}
 		upgrades = append(upgrades, candidate{name, cand})
-		if len(cand.nums) == len(cur.nums) && (best.name == "" || isUpgrade(cand, best.parsedTag)) {
-			best = candidate{name, cand}
+		if len(cand.nums) == len(cur.nums) {
+			full = append(full, candidate{name, cand})
+		}
+	}
+	// Highest version first; equal versions keep their order.
+	slices.SortStableFunc(full, func(a, b candidate) int {
+		switch {
+		case isUpgrade(a.parsedTag, b.parsedTag):
+			return -1
+		case isUpgrade(b.parsedTag, a.parsedTag):
+			return 1
+		}
+		return 0
+	})
+
+	var best candidate
+	for i, cand := range full {
+		if i == maxRejected {
+			return nil
+		}
+		if accept == nil || accept(cand.name) {
+			best = cand
+			break
 		}
 	}
 	if best.name == "" {
@@ -73,7 +107,15 @@ func GetMatchingTags(currentTag string, available []string) []string {
 // sameShape reports whether two tags follow the same naming scheme and may therefore
 // be compared, e.g. "v1.2.3-alpine" and "v1.3.0-alpine" but not "v1.2.3" and "1.2.3".
 func sameShape(a, b parsedTag) bool {
-	return a.prefix == b.prefix && a.suffix == b.suffix && a.hasBuild == b.hasBuild
+	return a.prefix == b.prefix && a.suffix == b.suffix && a.hasBuild == b.hasBuild &&
+		isDateLike(a) == isDateLike(b)
+}
+
+// isDateLike reports whether a tag's leading number is a year or date ("2026.9.24",
+// "20261128") rather than a major version. Registries keep the tags of an abandoned
+// date-based scheme, which would otherwise always outrank a regular version.
+func isDateLike(t parsedTag) bool {
+	return t.nums[0] >= 1000
 }
 
 // isUpgrade reports whether cand is a strictly higher version than base.

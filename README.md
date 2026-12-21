@@ -34,6 +34,16 @@ images hosted outside Docker Hub and GHCR, images pinned by digest only (no tag)
 lookups that fail against the registry. Registries are queried anonymously, so private
 repositories cannot be checked.
 
+Upgrade candidates are only reported if they were built after the deployed image.
+Registries keep the tags of abandoned version lines (e.g. `v2026.9.24` from an old
+date-based scheme next to a current `v1.0.8`), and a higher version number is no
+upgrade if the image behind it is older. The deployed image's build date is read from
+the local Docker daemon when available; candidate build dates are read from the
+registry once per image digest and cached. On Docker Hub such a read counts as a pull,
+so StackScout only does it for images that have a candidate and skips it whenever
+fewer than 30 pulls of the hourly anonymous quota are left, keeping them for your
+hosts. If a date is unknown, the candidate is reported.
+
 Only version-like tags (e.g. `1.27.3`, `v2.11-alpine`) can be compared. Workloads on
 tags such as `latest` or `sha-abc1234` are reported with `update_available=false`,
 because a newer image pushed under the same tag is not detected yet.
@@ -107,6 +117,7 @@ cmd/stackscout/main.go      # entrypoint
 internal/docker             # workload discovery (auto-detect swarm services vs containers)
 internal/registry           # tag lookups via the OCI Distribution API (Docker Hub, GHCR)
 internal/version            # tag parsing & upgrade candidate selection
+internal/freshness          # rejects candidates built before the deployed image
 internal/config             # config loading & defaults
 internal/report             # report data structures
 ```

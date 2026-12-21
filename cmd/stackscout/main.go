@@ -11,6 +11,7 @@ import (
 
 	"stackscout/internal/config"
 	"stackscout/internal/docker"
+	"stackscout/internal/freshness"
 	"stackscout/internal/influx"
 	"stackscout/internal/registry"
 	"stackscout/internal/report"
@@ -74,6 +75,7 @@ func runOnce(ctx context.Context, cfg config.Config, regClient *registry.Client,
 		err  error
 	}
 	lookups := map[string]lookup{}
+	checker := freshness.New(regClient)
 
 	entries := make([]report.Entry, 0, len(workloads))
 	for _, w := range workloads {
@@ -98,7 +100,7 @@ func runOnce(ctx context.Context, cfg config.Config, regClient *registry.Client,
 			continue
 		}
 
-		matchingTags := version.GetMatchingTags(w.Tag, found.tags)
+		matchingTags := version.SelectUpgrades(w.Tag, found.tags, checker.Acceptor(ctx, w))
 		log.Printf("%s %s: image=%s current=%s candidates=%v", w.Kind, w.Name, w.Image, w.Tag, matchingTags)
 		entries = append(entries, report.Entry{
 			Service:         w.Name,
