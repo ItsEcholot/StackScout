@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os/signal"
@@ -32,12 +33,12 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
+	regClient := registry.NewDockerHubClient(registry.DockerHubOptions{})
+
 	log.Printf("starting StackScout polling every %s", cfg.PollInterval)
 
 	// Immediate first run
-	if err := runOnce(cfg, infClient); err != nil {
-		log.Printf("run failed: %v", err)
-	}
+	run(ctx, cfg, regClient, infClient)
 
 	ticker := time.NewTicker(cfg.PollInterval)
 	defer ticker.Stop()
@@ -48,47 +49,61 @@ func main() {
 			log.Println("received shutdown signal, exiting")
 			return
 		case <-ticker.C:
-			if err := runOnce(cfg, infClient); err != nil {
-				log.Printf("run failed: %v", err)
-			}
+			run(ctx, cfg, regClient, infClient)
 		}
 	}
 }
 
-// Performs a single scan of workloads and writes the report to influx.
-func runOnce(cfg config.Config, infClient *influx.Client) error {
-	workloads, err := docker.ListWorkloads(cfg)
+// run performs a scan and logs the outcome. A run aborted by shutdown is not a failure.
+func run(ctx context.Context, cfg config.Config, regClient *registry.DockerHubClient, infClient *influx.Client) {
+	if err := runOnce(ctx, cfg, regClient, infClient); err != nil && !errors.Is(err, context.Canceled) {
+		log.Printf("run failed: %v", err)
+	}
+}
+
+// runOnce performs a single scan of workloads and writes the report to influx.
+func runOnce(ctx context.Context, cfg config.Config, regClient *registry.DockerHubClient, infClient *influx.Client) error {
+	workloads, err := docker.ListWorkloads(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("unable to list workloads: %w", err)
 	}
 
-	client := registry.NewDockerHubClient(registry.DockerHubOptions{})
-
-	var entries []report.Entry
+	entries := make([]report.Entry, 0, len(workloads))
 	for _, w := range workloads {
-		image := w.Image
-		currentTag := w.Tag
-		latestTags, err := client.GetNewTags(image, currentTag)
-		if err != nil {
-			log.Printf("registry lookup failed for %s: %v", image, err)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if w.Tag == "" {
+			log.Printf("skipping %s %s: image %s has no tag to compare", w.Kind, w.Name, w.Image)
 			continue
 		}
-		fmt.Printf("Workload (%s): %s, Image: %s, Current Tag: %s, Latest Tags: %v\n", w.Kind, w.Name, image, currentTag, latestTags)
+		newTags, err := regClient.GetNewTags(ctx, w.Image, w.Tag)
+		if err != nil {
+			if errors.Is(err, registry.ErrUnsupportedRegistry) {
+				log.Printf("skipping %s %s: %v", w.Kind, w.Name, err)
+			} else {
+				log.Printf("registry lookup failed for %s: %v", w.Image, err)
+			}
+			continue
+		}
 
-		matchingTags := version.GetMatchingTags(currentTag, latestTags)
-		updateAvailable := len(matchingTags) > 0
+		matchingTags := version.GetMatchingTags(w.Tag, newTags)
+		log.Printf("%s %s: image=%s current=%s candidates=%v", w.Kind, w.Name, w.Image, w.Tag, matchingTags)
 		entries = append(entries, report.Entry{
 			Service:         w.Name,
-			Image:           image,
-			CurrentTag:      currentTag,
+			Image:           w.Image,
+			CurrentTag:      w.Tag,
 			LatestTags:      matchingTags,
-			UpdateAvailable: updateAvailable,
+			UpdateAvailable: len(matchingTags) > 0,
 		})
 	}
 
 	out := report.Report{GeneratedAt: time.Now(), Entries: entries}
-	if err := infClient.WriteReport(out); err != nil {
+	writeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := infClient.WriteReport(writeCtx, out); err != nil {
 		return fmt.Errorf("failed writing report to influx: %w", err)
 	}
+	log.Printf("wrote %d entries to influx", len(entries))
 	return nil
 }

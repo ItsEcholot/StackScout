@@ -7,34 +7,50 @@ import (
 	"unicode"
 )
 
-// Returns maximal upgrade candidates grouped by version segment length
+// parsedTag is the decomposition of an image tag such as "v1.2.3-18925857539-alpine"
+// into the parts that matter when comparing it to another tag of the same shape.
+type parsedTag struct {
+	// prefix is everything before the first digit, e.g. "v" or "release-".
+	prefix string
+	// nums are the dot separated numeric segments, e.g. [1 2 3].
+	nums []int
+	// build is an optional numeric segment appended with '-', e.g. a CI build
+	// number in "12.3.0-18925857539". Zero when hasBuild is false.
+	build uint64
+	// hasBuild reports whether a numeric build segment was present. Tags with
+	// and without one are considered different shapes and never compared.
+	hasBuild bool
+	// suffix is the remaining non numeric tail, e.g. "-alpine".
+	suffix string
+}
+
+// GetMatchingTags returns maximal upgrade candidates grouped by version segment length
 // (fewer segments first, then same segment count) for tags sharing prefix/suffix with currentTag.
 func GetMatchingTags(currentTag string, available []string) []string {
-	pfx, base, sfx, ok := parseTag(currentTag)
+	cur, ok := parseTag(currentTag)
 	if !ok {
 		return nil
 	}
-	bestTags := make([]string, len(base))
-	bestNums := make([][]int, len(base))
-	for _, cand := range available {
-		if cand == "latest" {
+	bestTags := make([]string, len(cur.nums))
+	bestCands := make([]parsedTag, len(cur.nums))
+	for _, name := range available {
+		if name == "latest" {
 			continue
 		}
-		cpfx, nums, csfx, ok := parseTag(cand)
-		if !ok || cpfx != pfx || csfx != sfx {
+		cand, ok := parseTag(name)
+		if !ok || !sameShape(cand, cur) {
 			continue
 		}
-		if slices.Compare(nums, base) <= 0 {
+		if !isUpgrade(cand, cur) {
 			continue
 		}
-		ln := len(nums)
-		if ln > len(base) {
+		if len(cand.nums) > len(cur.nums) {
 			continue
 		}
-		idx := ln - 1
-		if bestTags[idx] == "" || slices.Compare(nums, bestNums[idx]) > 0 {
-			bestTags[idx] = cand
-			bestNums[idx] = nums
+		idx := len(cand.nums) - 1
+		if bestTags[idx] == "" || isUpgrade(cand, bestCands[idx]) {
+			bestTags[idx] = name
+			bestCands[idx] = cand
 		}
 	}
 	var out []string
@@ -46,21 +62,35 @@ func GetMatchingTags(currentTag string, available []string) []string {
 	return out
 }
 
-// Extracts prefix , numeric version segments, and suffix (starting with '-').
-// Returns ok=false if the tag does not conform.
-func parseTag(tag string) (prefix string, nums []int, suffix string, ok bool) {
+// sameShape reports whether two tags follow the same naming scheme and may therefore
+// be compared, e.g. "v1.2.3-alpine" and "v1.3.0-alpine" but not "v1.2.3" and "1.2.3".
+func sameShape(a, b parsedTag) bool {
+	return a.prefix == b.prefix && a.suffix == b.suffix && a.hasBuild == b.hasBuild
+}
+
+// isUpgrade reports whether cand is a strictly higher version than base.
+// Callers must have established that both tags have the same shape.
+func isUpgrade(cand, base parsedTag) bool {
+	if cmp := slices.Compare(cand.nums, base.nums); cmp != 0 {
+		return cmp > 0
+	}
+	return cand.build > base.build
+}
+
+// parseTag extracts prefix, numeric version segments, an optional numeric build
+// segment and the remaining suffix. Returns ok=false if the tag does not conform.
+func parseTag(tag string) (parsedTag, bool) {
 	if tag == "" {
-		return "", nil, "", false
+		return parsedTag{}, false
 	}
 	start := strings.IndexFunc(tag, func(r rune) bool { return unicode.IsDigit(r) })
 	if start < 0 {
-		return "", nil, "", false
+		return parsedTag{}, false
 	}
-	prefix = tag[:start]
 	end := start
 	for end < len(tag) {
 		c := tag[end]
-		if unicode.IsDigit(rune(c)) || c == '.' {
+		if isDigit(c) || c == '.' {
 			end++
 			continue
 		}
@@ -68,19 +98,52 @@ func parseTag(tag string) (prefix string, nums []int, suffix string, ok bool) {
 	}
 	parts := strings.Split(tag[start:end], ".")
 	if len(parts) == 0 || len(parts) > 3 {
-		return "", nil, "", false
+		return parsedTag{}, false
 	}
-	nums = make([]int, len(parts))
+	nums := make([]int, len(parts))
 	for i, p := range parts {
 		if p == "" {
-			return "", nil, "", false
+			return parsedTag{}, false
 		}
 		v, err := strconv.Atoi(p)
 		if err != nil {
-			return "", nil, "", false
+			return parsedTag{}, false
 		}
 		nums[i] = v
 	}
-	suffix = tag[end:]
-	return prefix, nums, suffix, true
+
+	out := parsedTag{prefix: tag[:start], nums: nums, suffix: tag[end:]}
+	if build, rest, ok := splitBuild(out.suffix); ok {
+		out.build = build
+		out.hasBuild = true
+		out.suffix = rest
+	}
+	return out, true
 }
+
+// splitBuild peels a "-<digits>" build segment off the front of a tag suffix,
+// as used by tags like "12.3.0-18925857539-ubuntu". It returns the build number
+// and the suffix that follows it. Digits that are part of a larger word (for
+// example "-18209a") are left alone, so they stay part of the suffix.
+func splitBuild(suffix string) (build uint64, rest string, ok bool) {
+	if len(suffix) < 2 || suffix[0] != '-' {
+		return 0, suffix, false
+	}
+	end := 1
+	for end < len(suffix) && isDigit(suffix[end]) {
+		end++
+	}
+	if end == 1 {
+		return 0, suffix, false
+	}
+	if end < len(suffix) && suffix[end] != '-' {
+		return 0, suffix, false
+	}
+	parsed, err := strconv.ParseUint(suffix[1:end], 10, 64)
+	if err != nil { // out of range: treat it as an opaque suffix
+		return 0, suffix, false
+	}
+	return parsed, suffix[end:], true
+}
+
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }

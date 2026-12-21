@@ -1,6 +1,9 @@
 package version
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestGetMatchingTags(t *testing.T) {
 	cases := []struct {
@@ -93,69 +96,84 @@ func TestGetMatchingTags(t *testing.T) {
 			available: []string{"not-a-version", "v1.0.0", "v1.0.1-extra-part", "v1.0.1"},
 			want:      []string{"v1.0.1"},
 		},
+		{
+			name:      "long version",
+			current:   "12.3.0-18209090404",
+			available: []string{"latest", "main-ubuntu", "main", "nightly-ubuntu", "nightly", "12.3.0-18925857539-ubuntu", "12.3.0-18925857539"},
+			want:      []string{"12.3.0-18925857539"},
+		},
+		{
+			name:      "build number upgrade keeps matching variant suffix",
+			current:   "12.3.0-18209090404-ubuntu",
+			available: []string{"12.3.0-18925857539-ubuntu", "12.3.0-18925857539", "12.3.0-18209090404-ubuntu"},
+			want:      []string{"12.3.0-18925857539-ubuntu"},
+		},
+		{
+			name:      "lower build number is no upgrade",
+			current:   "12.3.0-18925857539",
+			available: []string{"12.3.0-18209090404", "12.3.0"},
+			want:      nil,
+		},
+		{
+			name:      "version upgrade wins over lower build number",
+			current:   "12.3.0-18925857539",
+			available: []string{"12.4.0-100", "12.3.1-18925857540"},
+			want:      []string{"12.4.0-100"},
+		},
+		{
+			name:      "build number tags are not compared to plain tags",
+			current:   "1.2.3",
+			available: []string{"1.2.4-55"},
+			want:      nil,
+		},
 	}
 
 	for _, tc := range cases {
-		got := GetMatchingTags(tc.current, tc.available)
-		if len(got) != len(tc.want) {
-			if !(len(got) == 0 && len(tc.want) == 0) {
-				t.Errorf("%s: length mismatch got=%v want=%v", tc.name, got, tc.want)
+		t.Run(tc.name, func(t *testing.T) {
+			if got := GetMatchingTags(tc.current, tc.available); !slices.Equal(got, tc.want) {
+				t.Errorf("GetMatchingTags(%q) = %v, want %v", tc.current, got, tc.want)
 			}
-			continue
-		}
-		for i := range got {
-			if got[i] != tc.want[i] {
-				// report index and values
-				t.Errorf("%s: element %d mismatch got=%s want=%s", tc.name, i, got[i], tc.want[i])
-			}
-		}
+		})
 	}
 }
 
 func TestParseTag(t *testing.T) {
 	cases := []struct {
-		in       string
-		prefix   string
-		segments []int
-		suffix   string
-		valid    bool
+		in    string
+		want  parsedTag
+		valid bool
 	}{
-		{"v1.2.3", "v", []int{1, 2, 3}, "", true},
-		{"1.2", "", []int{1, 2}, "", true},
-		{"release-7.2", "release-", []int{7, 2}, "", true},
-		{"build-3.4.5-x86", "build-", []int{3, 4, 5}, "-x86", true},
-		{"42", "", []int{42}, "", true},
-		{"v", "", nil, "", false},
-		{"alpha", "alpha", nil, "", false},
-		{"v1.2.3-extra", "v", []int{1, 2, 3}, "-extra", true},
+		{in: "v1.2.3", want: parsedTag{prefix: "v", nums: []int{1, 2, 3}}, valid: true},
+		{in: "1.2", want: parsedTag{nums: []int{1, 2}}, valid: true},
+		{in: "release-7.2", want: parsedTag{prefix: "release-", nums: []int{7, 2}}, valid: true},
+		{in: "build-3.4.5-x86", want: parsedTag{prefix: "build-", nums: []int{3, 4, 5}, suffix: "-x86"}, valid: true},
+		{in: "42", want: parsedTag{nums: []int{42}}, valid: true},
+		{in: "v", valid: false},
+		{in: "alpha", valid: false},
+		{in: "", valid: false},
+		{in: "1.2.3.4", valid: false},
+		{in: "v1.2.3-extra", want: parsedTag{prefix: "v", nums: []int{1, 2, 3}, suffix: "-extra"}, valid: true},
+		{in: "12.3.0-18925857539", want: parsedTag{nums: []int{12, 3, 0}, build: 18925857539, hasBuild: true}, valid: true},
+		{in: "12.3.0-18925857539-ubuntu", want: parsedTag{nums: []int{12, 3, 0}, build: 18925857539, hasBuild: true, suffix: "-ubuntu"}, valid: true},
+		// digits glued to a word are part of the suffix, not a build number
+		{in: "1.2.3-18209a", want: parsedTag{nums: []int{1, 2, 3}, suffix: "-18209a"}, valid: true},
+		// a build number that overflows uint64 stays an opaque suffix
+		{in: "1.2.3-99999999999999999999999", want: parsedTag{nums: []int{1, 2, 3}, suffix: "-99999999999999999999999"}, valid: true},
 	}
 	for _, tc := range cases {
-		p, nums, sfx, ok := parseTag(tc.in)
-		if ok != tc.valid {
-			if tc.valid {
-				t.Errorf("%s expected valid", tc.in)
-			} else {
-				t.Errorf("%s expected invalid", tc.in)
+		t.Run(tc.in, func(t *testing.T) {
+			got, ok := parseTag(tc.in)
+			if ok != tc.valid {
+				t.Fatalf("parseTag(%q) ok = %v, want %v", tc.in, ok, tc.valid)
 			}
-			continue
-		}
-		if !ok { // invalid, skip further checks
-			continue
-		}
-		if p != tc.prefix || sfx != tc.suffix {
-			t.Errorf("%s prefix/suffix mismatch got p=%q s=%q want p=%q s=%q", tc.in, p, sfx, tc.prefix, tc.suffix)
-		}
-		if len(nums) != len(tc.segments) {
-			// allow nil segments for invalid case already handled
-			if !(len(nums) == 0 && tc.segments == nil) {
-				t.Errorf("%s segment length mismatch got=%v want=%v", tc.in, nums, tc.segments)
+			if !ok {
+				return
 			}
-			continue
-		}
-		for i := range nums {
-			if nums[i] != tc.segments[i] {
-				t.Errorf("%s segment %d mismatch got=%d want=%d", tc.in, i, nums[i], tc.segments[i])
+			if got.prefix != tc.want.prefix || got.suffix != tc.want.suffix ||
+				got.build != tc.want.build || got.hasBuild != tc.want.hasBuild ||
+				!slices.Equal(got.nums, tc.want.nums) {
+				t.Errorf("parseTag(%q) = %+v, want %+v", tc.in, got, tc.want)
 			}
-		}
+		})
 	}
 }

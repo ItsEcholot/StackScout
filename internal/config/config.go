@@ -1,7 +1,7 @@
 package config
 
 import (
-	"errors"
+	"fmt"
 	"os"
 	"time"
 )
@@ -34,14 +34,19 @@ type Config struct {
 	InfluxMeasurement string
 }
 
+// Load reads the configuration from the environment, applying defaults for
+// anything that is not set.
 func Load() (Config, error) {
 	pollInterval := DefaultPollInterval
 	if envInterval := os.Getenv(EnvPollInterval); envInterval != "" {
-		if parsed, err := time.ParseDuration(envInterval); err == nil {
-			pollInterval = parsed
-		} else {
-			return Config{}, errors.New("invalid " + EnvPollInterval + " value")
+		parsed, err := time.ParseDuration(envInterval)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid %s value %q: %w", EnvPollInterval, envInterval, err)
 		}
+		if parsed <= 0 {
+			return Config{}, fmt.Errorf("invalid %s value %q: must be positive", EnvPollInterval, envInterval)
+		}
+		pollInterval = parsed
 	}
 
 	dockerHost := DefaultDockerHost

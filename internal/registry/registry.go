@@ -12,6 +12,16 @@ import (
 	"time"
 )
 
+// ErrUnsupportedRegistry is returned for images that are not hosted on supported registry.
+var ErrUnsupportedRegistry = errors.New("unsupported registry")
+
+// maxPages caps how many tag pages are fetched for a single image, so that a
+// repository with a very large number of tags cannot stall a scan indefinitely.
+const maxPages = 10
+
+// tagPageSize is the number of tags requested per page (Docker Hub allows up to 100).
+const tagPageSize = 100
+
 type DockerHubOptions struct {
 	// BaseURL allows overriding the Docker Hub API base URL (defaults to https://hub.docker.com/v2).
 	BaseURL string
@@ -23,7 +33,7 @@ type DockerHubClient struct {
 	opts DockerHubOptions
 }
 
-// Returns a new DockerHubClient with sane defaults applied.
+// NewDockerHubClient returns a new DockerHubClient with sane defaults applied.
 func NewDockerHubClient(opts DockerHubOptions) *DockerHubClient {
 	if opts.BaseURL == "" {
 		opts.BaseURL = "https://hub.docker.com/v2"
@@ -42,18 +52,25 @@ type dockerHubTagsResponse struct {
 	Next string `json:"next"`
 }
 
-// Returns the list of tags that are newer than currentTag.
+// GetNewTags returns the tags of image that were pushed more recently than currentTag.
 //
 // Behavior:
-//   - If currentTag is not found after traversing all pages, all discovered tags are returned (caller can decide how to handle).
-//   - Returned slice is ordered newest -> oldest (excluding currentTag itself).
-func (c *DockerHubClient) GetNewTags(image, currentTag string) ([]string, error) {
-	namespace, repo := parseImage(image)
-	if repo == "" {
-		return nil, fmt.Errorf("invalid image reference: %q", image)
+//   - Tags are read newest first and traversal stops as soon as currentTag is seen,
+//     or after maxPages pages if it never is.
+//   - An image that has no newer tags yields an empty slice and a nil error; only a
+//     genuine lookup failure returns an error.
+//   - Images outside Docker Hub return ErrUnsupportedRegistry.
+//   - The returned slice is ordered newest -> oldest and excludes currentTag itself.
+func (c *DockerHubClient) GetNewTags(ctx context.Context, image, currentTag string) ([]string, error) {
+	if currentTag == "" {
+		return nil, fmt.Errorf("no current tag for image %q", image)
+	}
+	namespace, repo, err := parseImage(image)
+	if err != nil {
+		return nil, err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
 	base, err := url.Parse(c.opts.BaseURL)
@@ -61,51 +78,23 @@ func (c *DockerHubClient) GetNewTags(image, currentTag string) ([]string, error)
 		return nil, fmt.Errorf("invalid base URL: %w", err)
 	}
 
-	// Build initial URL: /repositories/{namespace}/{repo}/tags?page_size=100
+	// Build initial URL: /repositories/{namespace}/{repo}/tags?page_size=100&ordering=last_updated
 	base.Path = strings.TrimSuffix(base.Path, "/") + fmt.Sprintf("/repositories/%s/%s/tags", namespace, repo)
 	query := base.Query()
-	query.Set("page_size", "100") // reasonable page size to reduce number of requests
+	query.Set("page_size", fmt.Sprint(tagPageSize))
+	query.Set("ordering", "last_updated") // newest first; the traversal below relies on it
 	base.RawQuery = query.Encode()
 
-	var newer []string
-	client := c.opts.HTTPClient
+	newer := []string{}
 	urlToFetch := base.String()
 
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		default:
-		}
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlToFetch, nil)
+	for page := 0; page < maxPages && urlToFetch != ""; page++ {
+		parsed, err := c.fetchTagPage(ctx, urlToFetch)
 		if err != nil {
-			return nil, fmt.Errorf("creating request: %w", err)
+			return nil, err
 		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("fetching tags: %w", err)
-		}
-		if resp.Body == nil {
-			return nil, fmt.Errorf("empty body from Docker Hub")
-		}
-		if resp.StatusCode == http.StatusNotFound {
+		if parsed == nil { // repository not found
 			return nil, nil
-		}
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("unexpected status %d from Docker Hub", resp.StatusCode)
-		}
-		var parsed dockerHubTagsResponse
-		dec := json.NewDecoder(resp.Body)
-		if err := dec.Decode(&parsed); err != nil {
-			return nil, fmt.Errorf("decoding response: %w", err)
-		}
-		resp.Body.Close()
-		if len(parsed.Results) == 0 && parsed.Next == "" {
-			if len(newer) == 0 {
-				return nil, errors.New("no newer tags found or repository empty")
-			}
-			return newer, nil
 		}
 		for _, r := range parsed.Results {
 			if r.Name == "" {
@@ -118,25 +107,84 @@ func (c *DockerHubClient) GetNewTags(image, currentTag string) ([]string, error)
 				newer = append(newer, r.Name)
 			}
 		}
-		if parsed.Next == "" { // no more pages
-			break
-		}
-		// Only follow next if we haven't yet encountered currentTag
 		urlToFetch = parsed.Next
 	}
 
-	if len(newer) == 0 {
-		return nil, errors.New("no newer tags found or repository empty")
-	}
 	return newer, nil
 }
 
-// Splits an image string into namespace and repository.
-// If no namespace is provided, "library" is assumed (Docker Hub official images).
-func parseImage(image string) (namespace, repo string) {
-	parts := strings.Split(image, "/")
-	if len(parts) == 1 {
-		return "library", parts[0]
+// fetchTagPage retrieves and decodes a single page of tags. A nil response with a
+// nil error means the repository does not exist.
+func (c *DockerHubClient) fetchTagPage(ctx context.Context, pageURL string) (*dockerHubTagsResponse, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("creating request: %w", err)
 	}
-	return parts[0], parts[1]
+	resp, err := c.opts.HTTPClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetching tags: %w", err)
+	}
+	defer resp.Body.Close()
+
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return nil, nil
+	case resp.StatusCode == http.StatusTooManyRequests:
+		return nil, errors.New("rate limited by Docker Hub")
+	case resp.StatusCode != http.StatusOK:
+		return nil, fmt.Errorf("unexpected status %d from Docker Hub", resp.StatusCode)
+	}
+
+	var parsed dockerHubTagsResponse
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return nil, fmt.Errorf("decoding response: %w", err)
+	}
+	return &parsed, nil
+}
+
+// parseImage splits a familiar image name into the Docker Hub namespace and repository.
+// If no namespace is provided, "library" is assumed (Docker Hub official images).
+// Images hosted on another registry return ErrUnsupportedRegistry.
+func parseImage(image string) (namespace, repo string, err error) {
+	if image == "" {
+		return "", "", errors.New("empty image reference")
+	}
+	parts := strings.Split(image, "/")
+
+	// A leading path element is a registry host if it looks like a domain,
+	// carries a port, or is localhost.
+	if len(parts) > 1 && isRegistryHost(parts[0]) {
+		if !isDockerHubHost(parts[0]) {
+			return "", "", fmt.Errorf("%w: %s", ErrUnsupportedRegistry, parts[0])
+		}
+		parts = parts[1:]
+	}
+
+	switch len(parts) {
+	case 1:
+		if parts[0] == "" {
+			return "", "", fmt.Errorf("invalid image reference: %q", image)
+		}
+		return "library", parts[0], nil
+	case 2:
+		if parts[0] == "" || parts[1] == "" {
+			return "", "", fmt.Errorf("invalid image reference: %q", image)
+		}
+		return parts[0], parts[1], nil
+	default:
+		// Docker Hub repositories are always namespace/repo.
+		return "", "", fmt.Errorf("%w: nested repository %q", ErrUnsupportedRegistry, image)
+	}
+}
+
+func isRegistryHost(part string) bool {
+	return strings.ContainsAny(part, ".:") || part == "localhost"
+}
+
+func isDockerHubHost(host string) bool {
+	switch host {
+	case "docker.io", "index.docker.io", "registry-1.docker.io", "registry.hub.docker.com":
+		return true
+	}
+	return false
 }

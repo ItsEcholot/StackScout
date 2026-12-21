@@ -31,14 +31,12 @@ type Workload struct {
 // ListWorkloads connects to Docker and returns either swarm services (if node is part of a swarm)
 // or running containers otherwise. It respects cfg.ExcludeServices as a comma separated list
 // of names to skip (works for both services and containers).
-func ListWorkloads(cfg config.Config) ([]Workload, error) {
+func ListWorkloads(ctx context.Context, cfg config.Config) ([]Workload, error) {
 	cli, err := client.NewClientWithOpts(client.WithHost(cfg.DockerHost), client.WithAPIVersionNegotiation())
 	if err != nil {
 		return nil, err
 	}
 	defer cli.Close()
-
-	ctx := context.Background()
 
 	// Detect swarm by attempting to fetch swarm info via Info() which returns Swarm struct.
 	info, err := cli.Info(ctx)
@@ -85,6 +83,11 @@ func convertServices(src []dockerswarm.Service, exclude map[string]struct{}) []W
 		if _, skip := exclude[s.Spec.Name]; skip {
 			continue
 		}
+		// ContainerSpec is nil for services with a non container runtime
+		// (e.g. plugin services); those have no image to track.
+		if s.Spec.TaskTemplate.ContainerSpec == nil {
+			continue
+		}
 		refStr := s.Spec.TaskTemplate.ContainerSpec.Image
 		imgName, tag := splitImage(refStr)
 		out = append(out, Workload{Kind: "service", ID: s.ID, Name: s.Spec.Name, Image: imgName, Tag: tag})
@@ -109,16 +112,15 @@ func convertContainers(src []types.Container, exclude map[string]struct{}) []Wor
 	return out
 }
 
-// splitImage extracts image name and tag similar to previous implementation.
+// splitImage extracts the image name (without tag or digest) and the tag from an
+// image reference. The tag is empty for references that only carry a digest.
 func splitImage(refStr string) (string, string) {
 	imgName := refStr
 	tag := ""
 	if named, err := reference.ParseNormalizedNamed(refStr); err == nil {
+		imgName = reference.FamiliarName(reference.TrimNamed(named))
 		if tagged, ok := named.(reference.Tagged); ok {
 			tag = tagged.Tag()
-			imgName = reference.FamiliarName(reference.TrimNamed(named))
-		} else {
-			imgName = reference.FamiliarName(reference.TrimNamed(named))
 		}
 	} else {
 		lastSlash := strings.LastIndex(refStr, "/")

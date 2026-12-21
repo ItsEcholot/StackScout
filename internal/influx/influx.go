@@ -1,10 +1,9 @@
 package influx
 
 import (
-	context "context"
+	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	influxdb2 "github.com/influxdata/influxdb-client-go/v2"
 	"github.com/influxdata/influxdb-client-go/v2/api"
@@ -29,8 +28,8 @@ func New(cfg config.Config) (*Client, error) {
 	return &Client{cfg: cfg, client: c, writeAPI: c.WriteAPIBlocking(cfg.InfluxOrg, cfg.InfluxBucket)}, nil
 }
 
-// Writes all entries as individual points
-func (c *Client) WriteReport(r report.Report) error {
+// WriteReport writes all entries of the report as individual points.
+func (c *Client) WriteReport(ctx context.Context, r report.Report) error {
 	if c == nil {
 		return fmt.Errorf("influx client is nil")
 	}
@@ -52,14 +51,10 @@ func (c *Client) WriteReport(r report.Report) error {
 		p := write.NewPoint(measurement, tags, fields, r.GeneratedAt)
 		points = append(points, p)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	for _, p := range points {
-		if err := c.writeAPI.WritePoint(ctx, p); err != nil {
-			return err
-		}
+	if len(points) == 0 {
+		return nil
 	}
-	return nil
+	return c.writeAPI.WritePoint(ctx, points...)
 }
 
 // Releases underlying client resources
