@@ -7,14 +7,18 @@
 # syntax=docker/dockerfile:1.7
 ARG GO_VERSION=1.24.9
 ARG ALPINE_VERSION=3.22
+# BUILDPLATFORM is set automatically by BuildKit.
+ARG BUILDPLATFORM
 
 ############################
 # Builder Stage
 ############################
-FROM golang:${GO_VERSION}-alpine${ALPINE_VERSION} AS builder
+# Always build on the native platform and cross compile to the target one,
+# so multi-platform builds do not run the toolchain under emulation.
+FROM --platform=${BUILDPLATFORM} golang:${GO_VERSION}-alpine${ALPINE_VERSION} AS builder
 WORKDIR /src
 
-RUN apk add --no-cache git ca-certificates build-base
+RUN apk add --no-cache ca-certificates
 
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod \
@@ -22,10 +26,13 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 COPY . .
 
-# Set environment for static build (CGO disabled)
-ENV CGO_ENABLED=0 GOOS=linux GOARCH=amd64
+# TARGETOS/TARGETARCH are provided by BuildKit and describe the image being built.
+ARG TARGETOS
+ARG TARGETARCH
+ENV CGO_ENABLED=0
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
+    GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags "-s -w" -o /out/stackscout ./cmd/stackscout
 
 ############################
