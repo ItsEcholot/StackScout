@@ -33,7 +33,7 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	regClient := registry.NewDockerHubClient(registry.DockerHubOptions{})
+	regClient := registry.NewClient(nil)
 
 	log.Printf("starting StackScout polling every %s", cfg.PollInterval)
 
@@ -55,18 +55,25 @@ func main() {
 }
 
 // run performs a scan and logs the outcome. A run aborted by shutdown is not a failure.
-func run(ctx context.Context, cfg config.Config, regClient *registry.DockerHubClient, infClient *influx.Client) {
+func run(ctx context.Context, cfg config.Config, regClient *registry.Client, infClient *influx.Client) {
 	if err := runOnce(ctx, cfg, regClient, infClient); err != nil && !errors.Is(err, context.Canceled) {
 		log.Printf("run failed: %v", err)
 	}
 }
 
 // runOnce performs a single scan of workloads and writes the report to influx.
-func runOnce(ctx context.Context, cfg config.Config, regClient *registry.DockerHubClient, infClient *influx.Client) error {
+func runOnce(ctx context.Context, cfg config.Config, regClient *registry.Client, infClient *influx.Client) error {
 	workloads, err := docker.ListWorkloads(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("unable to list workloads: %w", err)
 	}
+
+	// Workloads sharing an image share one lookup, including a failed one.
+	type lookup struct {
+		tags []string
+		err  error
+	}
+	lookups := map[string]lookup{}
 
 	entries := make([]report.Entry, 0, len(workloads))
 	for _, w := range workloads {
@@ -77,17 +84,21 @@ func runOnce(ctx context.Context, cfg config.Config, regClient *registry.DockerH
 			log.Printf("skipping %s %s: image %s has no tag to compare", w.Kind, w.Name, w.Image)
 			continue
 		}
-		newTags, err := regClient.GetNewTags(ctx, w.Image, w.Tag)
-		if err != nil {
+		found, ok := lookups[w.Image]
+		if !ok {
+			found.tags, found.err = regClient.ListTags(ctx, w.Image)
+			lookups[w.Image] = found
+		}
+		if err := found.err; err != nil {
 			if errors.Is(err, registry.ErrUnsupportedRegistry) {
 				log.Printf("skipping %s %s: %v", w.Kind, w.Name, err)
 			} else {
-				log.Printf("registry lookup failed for %s: %v", w.Image, err)
+				log.Printf("skipping %s %s: registry lookup failed for %s: %v", w.Kind, w.Name, w.Image, err)
 			}
 			continue
 		}
 
-		matchingTags := version.GetMatchingTags(w.Tag, newTags)
+		matchingTags := version.GetMatchingTags(w.Tag, found.tags)
 		log.Printf("%s %s: image=%s current=%s candidates=%v", w.Kind, w.Name, w.Image, w.Tag, matchingTags)
 		entries = append(entries, report.Entry{
 			Service:         w.Name,

@@ -1,6 +1,6 @@
 # StackScout
 
-StackScout periodically inspects Docker workloads and reports if container images have newer versions available in their source registries (initial focus: Docker Hub). If the connected Docker host is part of an active Swarm, StackScout lists Swarm services; otherwise it lists running standalone containers.
+StackScout periodically inspects Docker workloads and reports if container images have newer versions available in their source registries (currently Docker Hub and GitHub Container Registry; images on other registries are skipped). If the connected Docker host is part of an active Swarm, StackScout lists Swarm services; otherwise it lists running standalone containers.
 
 The process runs continuously: it performs an immediate scan on startup and then repeats every `STACKSCOUT_POLL_INTERVAL` until it receives a SIGINT/SIGTERM (e.g. container stop). This makes it suitable for running as a long‑lived service/sidecar.
 
@@ -12,7 +12,7 @@ Image reference:
 ghcr.io/itsecholot/stackscout:latest
 ```
 
-Additional immutable tags use the short commit SHA (e.g. `ghcr.io/itsecholot/stackscout:abc1234`).
+Additional immutable tags use the short commit SHA (e.g. `ghcr.io/itsecholot/stackscout:sha-abc1234`).
 
 
 ## Report (InfluxDB Payload)
@@ -20,14 +20,23 @@ For each workload (container / stack task) StackScout writes one InfluxDB point.
 
 Tags:
 - `service` – workload name (Swarm service or container)
-- `image` – image repository/name (without tag changes)
+- `image` – image repository/name (without tag or digest)
 - `current_tag` – currently deployed tag
-- `latest_tags` – comma-separated upgrade candidates (ascending by version segment length; last is most specific)
+- `latest_tags` – comma-separated upgrade candidates (ascending by version segment length; last is most specific). Shorter tags are only listed if they match the most specific one, e.g. `1.31,1.31.11`
 
 Fields:
 - `update_available` – boolean indicating whether at least one newer candidate exists
 
 Timestamp: point time uses the report's generation time.
+
+Workloads are skipped (logged, no point written) when their image cannot be checked:
+images hosted outside Docker Hub and GHCR, images pinned by digest only (no tag), and
+lookups that fail against the registry. Registries are queried anonymously, so private
+repositories cannot be checked.
+
+Only version-like tags (e.g. `1.27.3`, `v2.11-alpine`) can be compared. Workloads on
+tags such as `latest` or `sha-abc1234` are reported with `update_available=false`,
+because a newer image pushed under the same tag is not detected yet.
 
 ## Configuration
 StackScout is configured entirely via environment variables.
@@ -88,14 +97,16 @@ Use Makefile targets:
 make build
 make run
 make test
+make lint
+make tidy
 ```
 
 ## Code Structure
 ```
 cmd/stackscout/main.go      # entrypoint
 internal/docker             # workload discovery (auto-detect swarm services vs containers)
-internal/registry           # (stub) registry querying logic
-internal/version            # semver comparison helpers
+internal/registry           # tag lookups via the OCI Distribution API (Docker Hub, GHCR)
+internal/version            # tag parsing & upgrade candidate selection
 internal/config             # config loading & defaults
 internal/report             # report data structures
 ```

@@ -24,42 +24,50 @@ type parsedTag struct {
 	suffix string
 }
 
-// GetMatchingTags returns maximal upgrade candidates grouped by version segment length
-// (fewer segments first, then same segment count) for tags sharing prefix/suffix with currentTag.
+// GetMatchingTags returns the best upgrade candidate per version segment count (fewest
+// segments first) among the available tags sharing currentTag's naming scheme.
+//
+// Tags with fewer segments than currentTag are only returned if they are a truncation
+// of the best candidate with the same segment count: "1.31" is accepted alongside
+// "1.31.11", while an unrelated build number or date such as "20230811" is not.
 func GetMatchingTags(currentTag string, available []string) []string {
 	cur, ok := parseTag(currentTag)
 	if !ok {
 		return nil
 	}
-	bestTags := make([]string, len(cur.nums))
-	bestCands := make([]parsedTag, len(cur.nums))
+	type candidate struct {
+		name string
+		parsedTag
+	}
+	var upgrades []candidate
+	var best candidate // highest upgrade with as many segments as cur
 	for _, name := range available {
-		if name == "latest" {
-			continue
-		}
 		cand, ok := parseTag(name)
-		if !ok || !sameShape(cand, cur) {
+		if !ok || !sameShape(cand, cur) || len(cand.nums) > len(cur.nums) || !isUpgrade(cand, cur) {
 			continue
 		}
-		if !isUpgrade(cand, cur) {
-			continue
-		}
-		if len(cand.nums) > len(cur.nums) {
-			continue
-		}
-		idx := len(cand.nums) - 1
-		if bestTags[idx] == "" || isUpgrade(cand, bestCands[idx]) {
-			bestTags[idx] = name
-			bestCands[idx] = cand
+		upgrades = append(upgrades, candidate{name, cand})
+		if len(cand.nums) == len(cur.nums) && (best.name == "" || isUpgrade(cand, best.parsedTag)) {
+			best = candidate{name, cand}
 		}
 	}
+	if best.name == "" {
+		return nil
+	}
+
 	var out []string
-	for _, t := range bestTags {
-		if t != "" {
-			out = append(out, t)
+	for segments := 1; segments < len(cur.nums); segments++ {
+		var short candidate
+		for _, u := range upgrades {
+			if slices.Equal(u.nums, best.nums[:segments]) && (short.name == "" || isUpgrade(u.parsedTag, short.parsedTag)) {
+				short = u
+			}
+		}
+		if short.name != "" {
+			out = append(out, short.name)
 		}
 	}
-	return out
+	return append(out, best.name)
 }
 
 // sameShape reports whether two tags follow the same naming scheme and may therefore

@@ -2,6 +2,8 @@ package docker
 
 import (
 	"context"
+	"errors"
+	"log"
 	"strings"
 
 	"stackscout/internal/config"
@@ -60,8 +62,38 @@ func ListWorkloads(ctx context.Context, cfg config.Config) ([]Workload, error) {
 	if err != nil {
 		return nil, err
 	}
+	restoreImageRefs(containers, func(id string) (string, error) {
+		inspected, err := cli.ContainerInspect(ctx, id)
+		if err != nil {
+			return "", err
+		}
+		if inspected.Config == nil {
+			return "", errors.New("container has no config")
+		}
+		return inspected.Config.Image, nil
+	})
 	return convertContainers(containers, exclude), nil
 }
+
+// restoreImageRefs replaces bare image IDs with the reference the container was
+// created from. Docker lists the ID once the original tag points to another image,
+// e.g. after pulling an update without recreating the container.
+func restoreImageRefs(containers []types.Container, configuredImage func(id string) (string, error)) {
+	for i, c := range containers {
+		if !isImageID(c.Image) {
+			continue
+		}
+		ref, err := configuredImage(c.ID)
+		if err != nil {
+			log.Printf("resolving image reference of container %s: %v", c.ID, err)
+			continue
+		}
+		containers[i].Image = ref
+	}
+}
+
+// isImageID reports whether ref is an image ID rather than a name.
+func isImageID(ref string) bool { return strings.HasPrefix(ref, "sha256:") }
 
 func parseExclude(raw string) map[string]struct{} {
 	m := map[string]struct{}{}
@@ -113,8 +145,12 @@ func convertContainers(src []types.Container, exclude map[string]struct{}) []Wor
 }
 
 // splitImage extracts the image name (without tag or digest) and the tag from an
-// image reference. The tag is empty for references that only carry a digest.
+// image reference. The tag is empty for references that only carry a digest and for
+// bare image IDs, which would otherwise parse as a repository named "sha256".
 func splitImage(refStr string) (string, string) {
+	if isImageID(refStr) {
+		return refStr, ""
+	}
 	imgName := refStr
 	tag := ""
 	if named, err := reference.ParseNormalizedNamed(refStr); err == nil {

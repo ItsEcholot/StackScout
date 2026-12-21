@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/docker/docker/api/types"
@@ -23,6 +24,8 @@ func TestSplitImage(t *testing.T) {
 		{ref: "nginx:1.27.0@sha256:0000000000000000000000000000000000000000000000000000000000000000", image: "nginx", tag: "1.27.0"},
 		// Digest only references have no tag to compare against.
 		{ref: "nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000", image: "nginx", tag: ""},
+		// A bare image ID is not a repository named "sha256".
+		{ref: "sha256:0000000000000000000000000000000000000000000000000000000000000000", image: "sha256:0000000000000000000000000000000000000000000000000000000000000000", tag: ""},
 		// Unparseable reference: fall back to splitting on the last colon.
 		{ref: "NOT A REF:7", image: "NOT A REF", tag: "7"},
 	}
@@ -87,6 +90,29 @@ func TestConvertContainers(t *testing.T) {
 	}
 	if got[1].Name != "" || got[1].Image != "nginx" {
 		t.Errorf("unexpected workload for unnamed container: %+v", got[1])
+	}
+}
+
+func TestRestoreImageRefs(t *testing.T) {
+	containers := []types.Container{
+		{ID: "named", Image: "redis:7"},
+		{ID: "moved", Image: "sha256:abc"},
+		{ID: "gone", Image: "sha256:def"},
+	}
+	restoreImageRefs(containers, func(id string) (string, error) {
+		switch id {
+		case "moved":
+			return "nginx:1.27", nil
+		case "gone":
+			return "", errors.New("no such container")
+		}
+		t.Errorf("unexpected inspect of %q", id)
+		return "", nil
+	})
+	for i, want := range []string{"redis:7", "nginx:1.27", "sha256:def"} {
+		if got := containers[i].Image; got != want {
+			t.Errorf("container %s image = %q, want %q", containers[i].ID, got, want)
+		}
 	}
 }
 

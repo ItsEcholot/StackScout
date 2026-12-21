@@ -75,14 +75,26 @@ func TestGetMatchingTags(t *testing.T) {
 		{
 			name:      "dual return order fewer segment then same segment",
 			current:   "v1.2.3",
-			available: []string{"v1.3", "v1.2.4"},
-			want:      []string{"v1.3", "v1.2.4"},
+			available: []string{"v1.3.0", "v1.3", "v1.2.4"},
+			want:      []string{"v1.3", "v1.3.0"},
 		},
 		{
-			name:      "multiple fewer segment candidates picks maximal fewer and maximal same",
+			name:      "fewer segment candidates follow the maximal full candidate",
 			current:   "v1.2.3",
-			available: []string{"v1.3", "v1.4", "v2", "v1.2.4", "v1.2.5", "v3"},
-			want:      []string{"v3", "v1.4", "v1.2.5"},
+			available: []string{"v1.3", "v1.4", "v2", "v1.2.5", "v3", "v3.1", "v3.0", "v3.1.4"},
+			want:      []string{"v3", "v3.1", "v3.1.4"},
+		},
+		{
+			name:      "unrelated short tags are ignored",
+			current:   "4.0.9",
+			available: []string{"176", "5.14", "20230811", "4.0.20", "4.0"},
+			want:      []string{"4.0.20"},
+		},
+		{
+			name:      "short tags alone are no upgrade",
+			current:   "4.0.20",
+			available: []string{"176", "5.14", "4.0.20"},
+			want:      nil,
 		},
 		{
 			name:      "candidate with more segments rejected maximal choice",
